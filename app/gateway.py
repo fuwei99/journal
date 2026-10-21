@@ -40,6 +40,11 @@ LISTEN_PORT = int(os.getenv("GATEWAY_PORT") or os.getenv("PORT") or "8080")
 
 # 逐块转发，别攒着。攒了 SSE 就废了
 CHUNK = 8192
+# 非流式响应（有 Content-Length 且不是 SSE）一次性读完的上限。
+# 为什么要攒：StreamingResponse 会丢掉 content-length 变成 chunked，
+# 跨国链路上每个 chunk 一次往返，688 KB 的 management.html 实测只有 11 KB/s。
+# 8 MB 对正常静态资源和 JSON 响应绰绰有余，再大就老实走流式。
+MAX_BUFFERED = int(os.getenv("GATEWAY_MAX_BUFFERED", str(8 * 1024 * 1024)))
 # 上游超时: connect 短一点快速失败，read 给足（推理模型能想几分钟）
 TIMEOUT = httpx.Timeout(
     connect=float(os.getenv("UPSTREAM_CONNECT_TIMEOUT", "10")),
@@ -212,6 +217,29 @@ async def proxy(request: Request) -> Response:
         )
 
     out = {k: v for k, v in resp.headers.items() if k.lower() not in HOP_BY_HOP}
+    ctype = (resp.headers.get("content-type") or "").lower()
+    clen = resp.headers.get("content-length")
+
+    # 非流式响应（上游给了 Content-Length，且不是 SSE）：一次性读完再返回。
+    #
+    # 为什么必须这么做：下面走 StreamingResponse 时要 pop 掉 content-length，
+    # 响应就变成 chunked。跨国链路上每个 chunk 都要一次往返，688 KB 的
+    # management.html 被切成 86 块，实测只有 11 KB/s —— 浏览器看起来就是卡死。
+    # 一次性读完就能把 Content-Length 原样透传，客户端按长度收，快一个数量级。
+    if clen and "text/event-stream" not in ctype:
+        try:
+            size = int(clen)
+        except ValueError:
+            size = -1
+        if 0 <= size <= MAX_BUFFERED:
+            try:
+                payload = await resp.aread()
+                await resp.aclose()
+                LOG.debug("buffered %s %s (%d B)", request.method, path, size)
+                return Response(content=payload, status_code=resp.status_code, headers=out)
+            except Exception as e:  # noqa: BLE001 —— 读失败就退回流式，别把请求打死
+                LOG.warning("buffered read failed (%s: %s), fallback to stream", type(e).__name__, e)
+
     out.pop("content-length", None)
 
     async def body():
