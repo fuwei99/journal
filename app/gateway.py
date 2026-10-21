@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gzip
 import json
 import logging
 import os
@@ -42,9 +43,21 @@ LISTEN_PORT = int(os.getenv("GATEWAY_PORT") or os.getenv("PORT") or "8080")
 CHUNK = 8192
 # 非流式响应（有 Content-Length 且不是 SSE）一次性读完的上限。
 # 为什么要攒：StreamingResponse 会丢掉 content-length 变成 chunked，
-# 跨国链路上每个 chunk 一次往返，688 KB 的 management.html 实测只有 11 KB/s。
-# 8 MB 对正常静态资源和 JSON 响应绰绰有余，再大就老实走流式。
-MAX_BUFFERED = int(os.getenv("GATEWAY_MAX_BUFFERED", str(8 * 1024 * 1024)))
+# 跨国链路上每个 chunk 一次往返，几 MB 的 management.html 慢到没法看。
+# 16 MB 对正常静态资源和 JSON 响应绰绰有余，再大就老实走流式。
+MAX_BUFFERED = int(os.getenv("GATEWAY_MAX_BUFFERED", str(16 * 1024 * 1024)))
+
+# 够大才值得压；太小的响应压了反而多一层开销
+MIN_COMPRESS = 1024
+# 只压文本类。图片/字体/zip 本来就是压缩格式，再压是白烧 CPU
+COMPRESSIBLE_PREFIXES = (
+    "text/",
+    "application/json",
+    "application/javascript",
+    "application/xml",
+    "application/xhtml",
+    "image/svg+xml",
+)
 # 上游超时: connect 短一点快速失败，read 给足（推理模型能想几分钟）
 TIMEOUT = httpx.Timeout(
     connect=float(os.getenv("UPSTREAM_CONNECT_TIMEOUT", "10")),
@@ -222,10 +235,11 @@ async def proxy(request: Request) -> Response:
 
     # 非流式响应（上游给了 Content-Length，且不是 SSE）：一次性读完再返回。
     #
-    # 为什么必须这么做：下面走 StreamingResponse 时要 pop 掉 content-length，
-    # 响应就变成 chunked。跨国链路上每个 chunk 都要一次往返，688 KB 的
-    # management.html 被切成 86 块，实测只有 11 KB/s —— 浏览器看起来就是卡死。
-    # 一次性读完就能把 Content-Length 原样透传，客户端按长度收，快一个数量级。
+    # 两个理由：
+    #   1. StreamingResponse 会丢掉 content-length 变成 chunked，跨国链路上
+    #      每个 chunk 一次往返，几 MB 的 management.html 慢到没法用；
+    #   2. 只有完整读进内存，才有机会 gzip —— CPA 的 c.File() 不压缩，
+    #      3.3 MB 的 HTML 裸传，压完能小 6~8 倍。
     if clen and "text/event-stream" not in ctype:
         try:
             size = int(clen)
@@ -235,7 +249,26 @@ async def proxy(request: Request) -> Response:
             try:
                 payload = await resp.aread()
                 await resp.aclose()
-                LOG.debug("buffered %s %s (%d B)", request.method, path, size)
+                sent = size
+                # 只在客户端明确接受 gzip、且上游没自己压过时动手
+                accept_enc = (request.headers.get("accept-encoding") or "").lower()
+                already = (resp.headers.get("content-encoding") or "").strip()
+                if (
+                    "gzip" in accept_enc
+                    and not already
+                    and len(payload) >= MIN_COMPRESS
+                    and any(ctype.startswith(p) for p in COMPRESSIBLE_PREFIXES)
+                ):
+                    packed = gzip.compress(payload, compresslevel=6)
+                    if len(packed) < len(payload):
+                        LOG.info("gzip %s %s: %d -> %d B (%.1fx)",
+                                 request.method, path, len(payload), len(packed),
+                                 len(payload) / max(1, len(packed)))
+                        payload = packed
+                        sent = len(packed)
+                        out["content-encoding"] = "gzip"
+                        out["vary"] = "Accept-Encoding"
+                out.pop("content-length", None)
                 return Response(content=payload, status_code=resp.status_code, headers=out)
             except Exception as e:  # noqa: BLE001 —— 读失败就退回流式，别把请求打死
                 LOG.warning("buffered read failed (%s: %s), fallback to stream", type(e).__name__, e)
