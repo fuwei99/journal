@@ -24,7 +24,9 @@
       // 第二后端: OpenAI 兼容网关，只监听回环，由 gateway 按 /wb2 前缀反代
       "command": "/opt/bin/wb2-core -config /data/wb2/config.json",
       "cwd": "/data/wb2",
-      "env": { "PORT": "7863" },
+      // WB2A_LISTEN：新版（misakano7545 系）用它覆盖监听地址，容器内必须放开，
+      // 否则缺省只绑 127.0.0.1，gateway 从同一网段过来会被拒。
+      "env": { "PORT": "7863", "WB2A_LISTEN": "0.0.0.0:7863" },
       "check": { "http": "http://127.0.0.1:7863/v1/models" },
       "grace": 20,
       "restartDelay": 5

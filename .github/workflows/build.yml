@@ -81,8 +81,11 @@ jobs:
       - name: 构建第二后端二进制
         run: |
           set -euo pipefail
-          # 原 Sliverkiss/workbuddy2api 已删库；沿用 HanawaBanana 的延续仓库，再退到自家 fork
-          git clone --depth 1 https://github.com/HanawaBanana/workbuddy2api.git /tmp/wb2 \
+          # 主线：misakano7545/workbuddy2api-panel（Sliverkiss 系正统续命体，维护最勤、
+          # 功能最全：生图/出片/MCP/Responses API）。回退链保留 HanawaBanana → 自家 fork，
+          # 上游万一再删库也不至于构建断掉。
+          git clone --depth 1 https://github.com/misakano7545/workbuddy2api-panel.git /tmp/wb2 \
+            || git clone --depth 1 https://github.com/HanawaBanana/workbuddy2api.git /tmp/wb2 \
             || git clone --depth 1 https://github.com/fuwei99/work2api.git /tmp/wb2
           cd /tmp/wb2
           mkdir -p "$GITHUB_WORKSPACE/vendor" "$GITHUB_WORKSPACE/vendor/wb2-tools/scripts"
@@ -90,7 +93,10 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o "$GITHUB_WORKSPACE/vendor/wb2-core" ./cmd/server
           go build -trimpath -ldflags="-s -w" -o "$GITHUB_WORKSPACE/vendor/wb2-tools/login" ./cmd/login
           cp config.example.json "$GITHUB_WORKSPACE/vendor/wb2-config.example.json"
-          cp login.sh signin.sh credit.sh trial.sh "$GITHUB_WORKSPACE/vendor/wb2-tools/" 2>/dev/null || true
+          # 逐个拷，缺哪个不影响别的（新仓库没有 trial.sh，旧的 cp 会整批失败）
+          for f in login.sh signin.sh credit.sh trial.sh; do
+            [ -f "$f" ] && cp "$f" "$GITHUB_WORKSPACE/vendor/wb2-tools/" || true
+          done
           cp scripts/*.py "$GITHUB_WORKSPACE/vendor/wb2-tools/scripts/" 2>/dev/null || true
           chmod +x "$GITHUB_WORKSPACE/vendor/wb2-tools/"*.sh
           ls -lh "$GITHUB_WORKSPACE/vendor" "$GITHUB_WORKSPACE/vendor/wb2-tools"
