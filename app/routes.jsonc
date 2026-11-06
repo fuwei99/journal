@@ -38,6 +38,20 @@
       "note": "OpenAI 兼容网关: /wb2/v1, /wb2/status"
     },
 
+    // ── wb2 自带面板: /panel/* -> 7863 ──
+    // 面板前端 app.js 里的 API 全是绝对路径 fetch('/panel/api/...')，
+    // 不带 /wb2 前缀，必须单独开一条根级路由，否则全落进兜底 404。
+    // strip_prefix=false：后端自己就认 /panel/ 这个前缀。
+    {
+      "id": "wb2-panel",
+      "prefix": "/panel",
+      "target": "http://127.0.0.1:7863",
+      "strip_prefix": false,
+      "health": "http://127.0.0.1:7863/panel/",
+      "enabled": true,
+      "note": "wb2 控制台: /panel/ 与 /panel/api/*"
+    },
+
     // ── 以后加服务照这个抄，放在兜底 / 之前 ──
     // {
     //   "id": "myapp",
