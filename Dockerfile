@@ -78,7 +78,11 @@ RUN chmod +x /opt/bin/wb2-core \
 # 管理面板: FastAPI 后端 + 前端静态产物（独立端口 7864，由 PaaS 直接暴露第二个 port）
 COPY vendor/wbm/server /app/wbui/server
 COPY --from=webui-build /dist /app/wbui/web/out
-RUN pip install --no-cache-dir -r /app/wbui/server/requirements.txt
+# ⚠️ opentelemetry-api 必须压在 1.46 以下：fastapi 0.165.x 的 telemetry 用位置参数调
+# get_logger(name, version, logger_provider, ...)，1.46 改成 keyword-only 了，装上就
+# 每个请求 TypeError -> 全站 500 -> wbui 无限重启（2026-12-05 镜像就是这么炸的）。
+# 上游 issue: fastapi/fastapi#16871。等 fastapi 修了再放开。
+RUN pip install --no-cache-dir -r /app/wbui/server/requirements.txt "opentelemetry-api<1.46"
 
 COPY app/ /app/
 
