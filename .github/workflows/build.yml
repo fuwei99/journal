@@ -1,5 +1,5 @@
 # ============================================================
-#  当前构建目标: CPA v8.1.19 / workbuddy2api-panel@main / workbuddy-manager@main
+#  当前构建目标: CPA v8.1.20 / workbuddy2api-panel@main / workbuddy-manager@main
 #  构建并推送镜像到 GHCR
 #
 #  ⚠️ 后端二进制在这里下载（构建期），Dockerfile 里只做 COPY。
